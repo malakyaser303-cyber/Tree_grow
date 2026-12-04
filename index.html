@@ -1,0 +1,465 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>مراحل نمو الشجرة - واقع معزز</title>
+<style>
+  html, body { margin:0; padding:0; height:100%; overflow:hidden; background:linear-gradient(#e8f0f6,#cfdbe5); touch-action:none; }
+  #cam { position:fixed; inset:0; width:100%; height:100%; object-fit:cover; z-index:0; background:transparent; }
+  #gl { position:fixed; inset:0; width:100%; height:100%; z-index:1; pointer-events:none; }
+  #cap { position:fixed; top:56px; left:0; right:0; text-align:center; color:#1b5e2b; z-index:10; font:bold 28px/1.4 system-ui,sans-serif; text-shadow:0 0 6px #fff,0 0 12px #fff; pointer-events:none; }
+  #ui { position:fixed; bottom:26px; left:0; right:0; display:flex; justify-content:center; gap:18px; z-index:10; }
+  .btn { width:64px; height:64px; border-radius:50%; border:3px solid #fff; background:rgba(0,0,0,.35);
+         color:#fff; font-size:26px; display:flex; align-items:center; justify-content:center;
+         touch-action:manipulation; pointer-events:auto; -webkit-tap-highlight-color:transparent; }
+  .btn:active { background:rgba(255,255,255,.35); }
+  #vidBtn.rec { border-color:#f44; color:#f44; }
+  #msg { position:fixed; top:14px; left:0; right:0; text-align:center; color:#fff; z-index:10;
+         font:16px/1.5 system-ui, sans-serif; text-shadow:0 1px 3px #000; padding:0 12px; pointer-events:none; }
+  #start { position:fixed; inset:0; background:#10241a; color:#fff; z-index:20; display:flex;
+           flex-direction:column; align-items:center; justify-content:center; gap:20px;
+           font:18px/1.6 system-ui, sans-serif; text-align:center; padding:0 24px; }
+  #startBtn { background:#2e9e5b; color:#fff; border:0; border-radius:12px; padding:14px 40px; font-size:20px; }
+</style>
+</head>
+<body>
+<video id="cam" autoplay playsinline muted></video>
+<canvas id="gl"></canvas>
+<div id="msg"></div>
+<div id="cap"></div>
+<div id="ui">
+  <button class="btn" id="resetBtn" aria-label="إعادة">↺</button>
+  <button class="btn" id="photoBtn" aria-label="صورة">📷</button>
+  <button class="btn" id="vidBtn" aria-label="فيديو">⏺</button>
+</div>
+<div id="start" style="display:none">
+  <div>🌳<br>مراحل نمو الشجرة<br>اسمح للكاميرا عشان تظهر الشجرة قدامك</div>
+  <button id="startBtn">ابدأ</button>
+  <div id="startErr" style="color:#ffb3b3;font-size:14px"></div>
+</div>
+
+<script type="importmap">
+{ "imports": {
+  "three": "./three.module.min.js"
+} }
+</script>
+<script type="module">
+import * as THREE from 'three';
+
+const $ = id => document.getElementById(id);
+const msg = t => { $('msg').textContent = t; };
+const NOCAM = location.search.includes('nocam');
+window.addEventListener('error', e => msg('خطأ: ' + (e.message || '?')));
+
+// ---------- scene ----------
+const canvas = $('gl');
+const renderer = new THREE.WebGLRenderer({ canvas, alpha:true, antialias:true, preserveDrawingBuffer:true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(60, innerWidth/innerHeight, 0.01, 100);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x889977, 1.4));
+const dir = new THREE.DirectionalLight(0xffffff, 1.2); dir.position.set(1,2,1.5); scene.add(dir);
+
+// The tree is a child of the camera, so it always stays on screen.
+const DEPTH = 0.9;
+const holder = new THREE.Group();
+holder.position.set(0, -0.12, -DEPTH);
+camera.add(holder); scene.add(camera);
+
+const Q = new URLSearchParams(location.search);
+const spinner = new THREE.Group(), content = new THREE.Group();
+spinner.add(content); holder.add(spinner);
+scene.add(new THREE.DirectionalLight(0xfff2dd, 0.7)); 
+const fillL = new THREE.DirectionalLight(0xbfe0ff, 0.8); fillL.position.set(-2,1,-2); scene.add(fillL);
+const FIT = 0.5;
+function seeded(n){ let s = n; return () => (s = (s*16807) % 2147483647) / 2147483647; }
+
+// ---------- textures ----------
+function noiseTex(base, streak, size=256, repeat=[1,1], n=2600){
+  const c = document.createElement('canvas'); c.width = c.height = size;
+  const x = c.getContext('2d'); x.fillStyle = base; x.fillRect(0,0,size,size);
+  const r = seeded(3);
+  for (let i=0;i<n;i++){
+    x.fillStyle = streak[Math.floor(r()*streak.length)]; x.globalAlpha = 0.10+r()*0.25;
+    x.fillRect(r()*size, r()*size, 1+r()*3, 8+r()*40);
+  }
+  x.globalAlpha = 1;
+  const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(...repeat);
+  t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+const TL = new THREE.TextureLoader();
+function photo(url, rep){ const t = TL.load(url); t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.MirroredRepeatWrapping; if (rep) t.repeat.set(...rep); t.anisotropy = 4; return t; }
+const barkTex = photo('bark.jpg', [3,1]);
+const leafTex = photo('leaf.jpg'), appleTex = photo('apple.jpg', [2,1]);
+const barkMat = new THREE.MeshPhysicalMaterial({ map: barkTex, bumpMap: barkTex, bumpScale: 1.5, roughness: 0.75, color: 0xffe8d0 });
+const rootMat = new THREE.MeshPhysicalMaterial({ map: barkTex, bumpMap: barkTex, bumpScale: 1.5, roughness: 0.8, color: 0xffe8d0 });
+
+// ---------- tapered tube, radius function r(u) ----------
+function tube(pts, rf, radial=14, seg=48){
+  const curve = new THREE.CatmullRomCurve3(pts), frames = curve.computeFrenetFrames(seg, false);
+  const pos = [], uv = [], idx = [], len = curve.getLength();
+  for (let i=0;i<=seg;i++){
+    const u = i/seg, p = curve.getPoint(u), N = frames.normals[i], B = frames.binormals[i], r = rf(u);
+    for (let j=0;j<=radial;j++){
+      const a = j/radial*Math.PI*2, cx = Math.cos(a), sy = Math.sin(a);
+      pos.push(p.x + r*(cx*N.x + sy*B.x), p.y + r*(cx*N.y + sy*B.y), p.z + r*(cx*N.z + sy*B.z));
+      uv.push(j/radial, u*len*1.5);
+    }
+  }
+  for (let i=0;i<seg;i++) for (let j=0;j<radial;j++){ const a=i*(radial+1)+j, b=a+radial+1; idx.push(a,b,a+1,b,b+1,a+1); }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos,3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(uv,2));
+  g.setIndex(idx); g.computeVertexNormals(); return g;
+}
+const V = (x,y,z) => new THREE.Vector3(x,y,z);
+
+// ---------- roots (under y=0, fit inside the soil block) ----------
+function buildRoots(){
+  const grp = new THREE.Group(), rnd = seeded(7), main = 12;
+  for (let i=0;i<main;i++){
+    const ang = i/main*Math.PI*2 + rnd()*0.4, len = 0.7 + rnd()*0.3, dx = Math.cos(ang), dz = Math.sin(ang), pts = [];
+    for (let k=0;k<=6;k++){
+      const u = k/6, out = 0.12 + u*len*(0.9+0.15*Math.sin(u*3+i)), down = 0.05 - Math.pow(u,0.8)*1.0;
+      pts.push(V(dx*out + (rnd()-0.5)*0.05*u, down, dz*out + (rnd()-0.5)*0.05*u));
+    }
+    const r0 = 0.15*(0.8+rnd()*0.4);
+    grp.add(new THREE.Mesh(tube(pts, u => r0*(1-u*0.85)*(1+0.6*Math.exp(-u*9))), rootMat));
+    const nb = 4 + Math.floor(rnd()*3);
+    for (let b=0;b<nb;b++){
+      const u = 0.25 + rnd()*0.6, k = Math.min(5,Math.floor(u*6)), base = pts[k].clone().lerp(pts[k+1], u*6-k);
+      const a2 = ang + (rnd()-0.5)*2.2, l2 = 0.2 + rnd()*0.3, p2 = [];
+      for (let m=0;m<=4;m++){ const t=m/4; p2.push(V(base.x+Math.cos(a2)*l2*t, base.y - l2*0.55*Math.pow(t,0.8), base.z+Math.sin(a2)*l2*t)); }
+      const rb = r0*(0.34-0.2*u);
+      grp.add(new THREE.Mesh(tube(p2, t => rb*(1-t*0.9), 8, 20), rootMat));
+      for (let h=0;h<2;h++){
+        const a3 = a2 + (rnd()-0.5)*2.5, l3 = 0.1 + rnd()*0.12, p3 = [], bp = p2[2];
+        for (let m=0;m<=3;m++){ const t=m/3; p3.push(V(bp.x+Math.cos(a3)*l3*t, bp.y - l3*0.6*t, bp.z+Math.sin(a3)*l3*t)); }
+        grp.add(new THREE.Mesh(tube(p3, t => rb*0.45*(1-t*0.9), 6, 10), rootMat));
+      }
+    }
+  }
+  return grp;
+}
+
+// ---------- trunk and branches ----------
+function buildTrunk(){
+  const grp = new THREE.Group(), rnd = seeded(21);
+  const tp = [V(0,-0.05,0), V(0.03,0.45,0.02), V(-0.03,0.95,-0.02), V(0.02,1.45,0.02), V(0,1.8,0)];
+  grp.add(new THREE.Mesh(tube(tp, u => 0.26*(1-u*0.5) + 0.22*Math.exp(-u*14), 20, 60), barkMat));
+  const nb = 7;
+  for (let i=0;i<nb;i++){
+    const ang = i/nb*Math.PI*2 + rnd()*0.4, y0 = 0.95 + rnd()*0.55, dx = Math.cos(ang), dz = Math.sin(ang), L = 0.9 + rnd()*0.4;
+    const pts = [V(0,y0,0), V(dx*L*0.35, y0+0.12, dz*L*0.35), V(dx*L*0.7, y0+0.38, dz*L*0.7), V(dx*L, y0+0.7, dz*L)];
+    const r0 = 0.1 - i*0.002;
+    grp.add(new THREE.Mesh(tube(pts, u => r0*(1-u*0.8) + 0.05*Math.exp(-u*10), 10, 24), barkMat));
+    for (let s=0;s<2;s++){
+      const t = 0.5 + s*0.3, bp = new THREE.CatmullRomCurve3(pts).getPoint(t), a2 = ang + (s?1:-1)*(0.6+rnd()*0.5), l2 = 0.45;
+      const p2 = [bp, V(bp.x+Math.cos(a2)*l2*0.5, bp.y+0.12, bp.z+Math.sin(a2)*l2*0.5), V(bp.x+Math.cos(a2)*l2, bp.y+0.38, bp.z+Math.sin(a2)*l2)];
+      grp.add(new THREE.Mesh(tube(p2, u => 0.04*(1-u*0.8), 8, 14), barkMat));
+    }
+  }
+  return grp;
+}
+
+// ---------- leaves: instanced glossy leaf shapes on a dome ----------
+const CEN = V(0, 2.2, 0), SCL = V(1.55, 1.15, 1.55);
+function leafGeom(){
+  const g = new THREE.PlaneGeometry(1, 1, 4, 8), p = g.attributes.position;
+  for (let i=0;i<p.count;i++){
+    const x = p.getX(i), v = p.getY(i)+0.5;           // v 0..1 base to tip
+    const w = Math.pow(Math.sin(Math.PI*Math.min(0.999,Math.pow(v,0.85))),0.75);
+    p.setX(i, x*w*0.62); p.setY(i, v*1.0);
+    p.setZ(i, -Math.abs(x*w)*0.18 + Math.pow(v,2)*0.14);
+  }
+  g.computeVertexNormals(); return g;
+}
+function domePoint(rnd, rmin, rmax){
+  for(;;){
+    const x = rnd()*2-1, y = rnd()*2-1, z = rnd()*2-1, l = Math.hypot(x,y,z);
+    if (l<0.3 || l>1) continue;
+    const d = V(x/l, y/l, z/l); if (d.y < -0.42) continue;
+    const r = rmin + (rmax-rmin)*rnd();
+    return { d, p: V(d.x*SCL.x*r, d.y*SCL.y*r, d.z*SCL.z*r).add(CEN) };
+  }
+}
+function buildLeaves(){
+  const grp = new THREE.Group(), rnd = seeded(33), N = 1500;
+  const mat = new THREE.MeshStandardMaterial({ map: leafTex, color:0xffffff, roughness:0.4, metalness:0, side:THREE.DoubleSide });
+  const inst = new THREE.InstancedMesh(leafGeom(), mat, N), m = new THREE.Matrix4(), col = new THREE.Color();
+  const greens = [0xffffff, 0xd6ffc8, 0xb8f0a0, 0xeaffb0, 0x9fe08a, 0xc8f5c0];
+  for (let i=0;i<N;i++){
+    const { d, p } = domePoint(rnd, 0.88, 1.02);
+    const n = V(d.x/SCL.x, d.y/SCL.y, d.z/SCL.z).normalize();
+    const down = V(0,-1,0).addScaledVector(n, n.y*1); // down projected on tangent
+    let ty = down.clone(); if (ty.length()<0.2) ty = V(1,0,0).cross(n);
+    ty.normalize(); const tx = new THREE.Vector3().crossVectors(ty, n).normalize();
+    const roll = (rnd()-0.5)*2.2; const ty2 = ty.clone().multiplyScalar(Math.cos(roll)).addScaledVector(tx, Math.sin(roll)); const tx2 = new THREE.Vector3().crossVectors(ty2, n).normalize();
+    const basis = new THREE.Matrix4().makeBasis(tx2, ty2, n); const q = new THREE.Quaternion().setFromRotationMatrix(basis);
+    const s = 0.34 + rnd()*0.16;
+    m.compose(p, q, V(s*0.9, s*1.15, s)); inst.setMatrixAt(i, m);
+    col.setHex(greens[Math.floor(rnd()*greens.length)]); inst.setColorAt(i, col);
+  }
+  inst.instanceMatrix.needsUpdate = true; inst.instanceColor.needsUpdate = true; inst.frustumCulled = false;
+  const core = new THREE.Mesh(new THREE.SphereGeometry(1, 40, 28), new THREE.MeshStandardMaterial({ color:0x1b8a2b, roughness:0.8 }));
+  core.scale.set(SCL.x*0.8, SCL.y*0.8, SCL.z*0.8); core.position.copy(CEN);
+  grp.add(core, inst); return grp;
+}
+
+// ---------- apples ----------
+function buildApples(){
+  const grp = new THREE.Group(), rnd = seeded(11);
+  const appleMat = new THREE.MeshPhysicalMaterial({ map: appleTex, color:0xffffff, roughness:0.25, clearcoat:1, clearcoatRoughness:0.08 });
+  const stemMat = new THREE.MeshStandardMaterial({ color:0x5a3517, roughness:1 });
+  const leafMat = new THREE.MeshStandardMaterial({ color:0x3dbb36, roughness:0.4, side:THREE.DoubleSide });
+  const chosen = [];
+  for (let t=0; chosen.length<15 && t<2000; t++){
+    const { d, p } = domePoint(rnd, 1.0, 1.04);
+    if (d.y > 0.75 || d.y < -0.3) continue;
+    if (chosen.every(c => c.distanceTo(p) > 0.62)) chosen.push(p);
+  }
+  chosen.forEach(pos => {
+    const a = new THREE.Group(), R = 0.125, sp = new THREE.SphereGeometry(R, 32, 24), p = sp.attributes.position;
+    for (let i=0;i<p.count;i++){
+      const x=p.getX(i), y=p.getY(i), z=p.getZ(i), top = Math.max(0, y/R), bot = Math.max(0, -y/R);
+      p.setY(i, y*0.92 - Math.pow(top,7)*0.05); const k = 1 - 0.14*bot; p.setX(i,x*k); p.setZ(i,z*k);
+    }
+    sp.computeVertexNormals(); a.add(new THREE.Mesh(sp, appleMat));
+    const st = new THREE.Mesh(new THREE.CylinderGeometry(0.008,0.011,0.07,6), stemMat); st.position.y = 0.13; st.rotation.z = 0.25; a.add(st);
+    const lf = new THREE.Mesh(new THREE.CircleGeometry(0.05, 10), leafMat); lf.scale.set(1,1.9,1); lf.position.set(0.05,0.14,0); lf.rotation.set(-1.25,0.5,0.4); a.add(lf);
+    a.position.copy(pos); a.rotation.y = rnd()*6; grp.add(a);
+  });
+  return grp;
+}
+
+// ---------- ground block ----------
+function buildGround(grass=true){
+  const g = new THREE.Group(), rnd = seeded(5), RAD = 1.45, DEP = 1.15;
+  const soilTex = noiseTex('#b07646', ['#8a5530','#c98f5c','#6a3a1c'], 256, [5,1]);
+  const soil = new THREE.Mesh(new THREE.CylinderGeometry(RAD, RAD*0.92, DEP, 72, 1, true), new THREE.MeshStandardMaterial({ map:soilTex, roughness:1, transparent:true, opacity:0.32, side:THREE.DoubleSide, depthWrite:false }));
+  soil.position.y = -DEP/2; soil.renderOrder = 5; g.add(soil);
+  const bottom = new THREE.Mesh(new THREE.CircleGeometry(RAD*0.92, 72), new THREE.MeshStandardMaterial({ color:0x6a3a1c, roughness:1, transparent:true, opacity:0.65, side:THREE.DoubleSide, depthWrite:false }));
+  bottom.rotation.x = Math.PI/2; bottom.position.y = -DEP; bottom.renderOrder = 5; g.add(bottom);
+  const tm = grass ? [new THREE.MeshStandardMaterial({ color:0x45b034, roughness:0.8 }), new THREE.MeshStandardMaterial({ color:0x4cc03a, roughness:0.8 }), new THREE.MeshStandardMaterial({ color:0x6a3a1c })] : [0,1,2].map(()=>new THREE.MeshStandardMaterial({ color:0xc88a55, roughness:1, transparent:true, opacity:0.28, depthWrite:false }));
+  const top = new THREE.Mesh(new THREE.CylinderGeometry(RAD*1.03, RAD, 0.1, 72), tm);
+  top.position.y = 0; g.add(top);
+  const blade = new THREE.ConeGeometry(0.025, 0.2, 4); blade.translate(0,0.1,0);
+  const inst = new THREE.InstancedMesh(blade, new THREE.MeshStandardMaterial({ color:0x62d048, roughness:0.6 }), 1100), m = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler();
+  for (let i=0;i<1100;i++){
+    const a = rnd()*Math.PI*2, r = Math.sqrt(rnd())*RAD*0.99; if (r < 0.28) { i--; continue; }
+    e.set((rnd()-0.5)*0.5, rnd()*6, (rnd()-0.5)*0.5); q.setFromEuler(e);
+    m.compose(V(Math.cos(a)*r, 0.05, Math.sin(a)*r), q, V(1, 0.6+rnd()*1.2, 1)); inst.setMatrixAt(i, m);
+  }
+  inst.frustumCulled = false; if (grass) g.add(inst);
+  const rockMat = new THREE.MeshStandardMaterial({ color:0xaaaaa4, roughness:0.7 });
+  (grass?[[0.95,0.55,0.16],[-1.0,-0.35,0.14],[0.55,-1.0,0.1],[-0.45,1.05,0.12]]:[]).forEach(([x,z,s]) => {
+    const rk = new THREE.Mesh(new THREE.SphereGeometry(s,16,12), rockMat); rk.scale.y = 0.62; rk.position.set(x,0.08,z); g.add(rk);
+  });
+  return g;
+}
+
+// ---------- assemble ----------
+const roots = buildRoots(), trunk = buildTrunk(), leaves = buildLeaves(), apples = buildApples(), ground = buildGround();
+const full = new THREE.Group();
+full.add(buildRoots(), buildTrunk(), buildLeaves(), buildApples(), ground);
+const ghost = new THREE.Mesh(new THREE.SphereGeometry(1,32,24), new THREE.MeshStandardMaterial({ color:0x58d63c, transparent:true, opacity:0.16, depthWrite:false }));
+ghost.scale.set(SCL.x, SCL.y, SCL.z); ghost.position.copy(CEN);
+const fruitStage = new THREE.Group();
+(function(){
+  const rnd = seeded(2);
+  const tw = [V(-1.2,0.55,0), V(-0.5,0.75,0.1), V(0.4,0.7,-0.1), V(1.2,0.5,0)];
+  fruitStage.add(new THREE.Mesh(tube(tw, u => 0.07*(1-u*0.5), 10, 30), barkMat));
+  const cv = new THREE.CatmullRomCurve3(tw);
+  const appleMat = new THREE.MeshPhysicalMaterial({ map: appleTex, color:0xffffff, roughness:0.22, clearcoat:1, clearcoatRoughness:0.06 });
+  const stemMat = new THREE.MeshStandardMaterial({ color:0x5a3517, roughness:1 });
+  const lm = new THREE.MeshStandardMaterial({ map: leafTex, color:0xcff5c0, roughness:0.35, side:THREE.DoubleSide }), lg = leafGeom();
+  [0.12,0.35,0.62,0.88].forEach((t,i) => {
+    const bp = cv.getPoint(t), a = new THREE.Group(), R = 0.3, sp = new THREE.SphereGeometry(R, 40, 30), p = sp.attributes.position;
+    for (let k=0;k<p.count;k++){ const x=p.getX(k), y=p.getY(k), z=p.getZ(k), top=Math.max(0,y/R), bot=Math.max(0,-y/R);
+      p.setY(k, y*0.92 - Math.pow(top,7)*0.12); const q=1-0.14*bot; p.setX(k,x*q); p.setZ(k,z*q); }
+    sp.computeVertexNormals(); a.add(new THREE.Mesh(sp, appleMat));
+    const st = new THREE.Mesh(new THREE.CylinderGeometry(0.018,0.025,0.2,8), stemMat); st.position.y = 0.3; a.add(st);
+    const l = new THREE.Mesh(lg, lm); l.scale.setScalar(0.34); l.position.set(0.04,0.38,0); l.rotation.set(-0.6,0.8,-0.9); a.add(l);
+    a.position.set(bp.x, bp.y-0.55, bp.z); a.rotation.y = i*1.7; fruitStage.add(a);
+    const link = new THREE.Mesh(new THREE.CylinderGeometry(0.02,0.02,0.34,8), stemMat); link.position.set(bp.x, bp.y-0.2, bp.z); fruitStage.add(link);
+  });
+  for (let i=0;i<9;i++){ const t = 0.05+i*0.11, bp = cv.getPoint(t), l = new THREE.Mesh(lg, lm); l.scale.setScalar(0.5); l.position.copy(bp);
+    l.rotation.set(-0.4+(rnd()-0.5)*0.6, (i%2?1:-1)*(1.0+rnd()*0.5), (rnd()-0.5)); fruitStage.add(l); }
+})();
+const rootStage = new THREE.Group();
+(function(){
+  const rt = photo('roots.png'); rt.wrapS = rt.wrapT = THREE.ClampToEdgeWrapping;
+  const mat = new THREE.MeshStandardMaterial({ map: rt, alphaTest: 0.5, side: THREE.DoubleSide, roughness: 0.9, color: 0xffffff, emissive: 0xffffff, emissiveMap: rt, emissiveIntensity: 0.45 });
+  const H = 2.0, W = H*1.107018;
+  for (let i=0;i<6;i++){ const p = new THREE.Mesh(new THREE.PlaneGeometry(W,H), mat); p.position.y = 0.3 - H/2; p.rotation.y = i*Math.PI/6; rootStage.add(p); }
+})();
+const parts = [ rootStage, trunk, leaves, fruitStage, full ];
+// per-stage framing: center and largest size
+const FRAME = [ {c:V(0,-0.7,0), s:2.0}, {c:V(0,1.0,0), s:2.5}, {c:V(0,2.2,0), s:3.5}, {c:V(0,0.25,0), s:2.9}, {c:V(0,1.15,0), s:4.5} ];
+parts.forEach(p => { p.visible = false; content.add(p); });
+let ready = true;
+
+const NAMES = ['١. الجذور', '٢. الجذع والساق', '٣. الأوراق', '٤. الثمار', '٥. الشجرة كاملة'];
+const DUR = 6.0, GROW = 1.6;
+let cur = -1, fitInfo = null, stageSpin = 0, t0 = performance.now()/1000 - (parseFloat(Q.get('skip')) || 0);
+const ease = t => { const c1 = 1.4, c3 = c1+1; return 1 + c3*Math.pow(t-1,3) + c1*Math.pow(t-1,2); };
+function tickStages(){
+  const el = performance.now()/1000 - t0;
+  const idx = Math.min(parts.length-1, Math.floor(el/DUR)); if (Q.get('stage')!==null && cur>=0) {} else if (Q.get('stage')!==null && cur>=0) {} else
+  if (idx !== cur){
+    cur = idx; parts.forEach(p => p.visible = false); parts[cur].visible = true;
+    fitInfo = { s: FIT / FRAME[cur].s, c: FRAME[cur].c };
+    $('cap').textContent = NAMES[cur];
+  }
+  const FS = Q.get('stage'); let local = el - cur*DUR; if (FS!==null){ if(cur!==+FS){cur=+FS; parts.forEach(p=>p.visible=false); parts[cur].visible=true; fitInfo={s:FIT/FRAME[cur].s,c:FRAME[cur].c}; $('cap').textContent=NAMES[cur];} local = GROW + (parseFloat(Q.get('spin'))||0)/360*DUR; }
+  const g = ease(Math.min(1, local/GROW)), k = fitInfo.s * Math.max(0.001, g);
+  content.scale.setScalar(k); content.position.copy(fitInfo.c).multiplyScalar(-k);
+  stageSpin = cur < parts.length-1 ? (local/DUR)*Math.PI*2 : (local/DUR)*Math.PI*2*0.6;
+}
+window.__replay = () => { t0 = performance.now()/1000; cur = -1; };
+
+function resize(){ renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth/innerHeight; camera.updateProjectionMatrix(); }
+addEventListener('resize', resize); resize();
+
+// ---------- touch: 1 finger rotate, 2 fingers pinch=scale + drag=move ----------
+let rotY = 0.6, rotX = 0.22, scl = 1, offX = 0, offY = -0.12;
+const worldPerPx = () => 2 * DEPTH * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) / innerHeight;
+let last = null, pinchD0 = 0, scl0 = 1, mid0 = null;
+const inUI = e => e.target.closest && e.target.closest('#ui, #start');
+const mid = ts => [(ts[0].clientX + ts[1].clientX)/2, (ts[0].clientY + ts[1].clientY)/2];
+const dist = ts => Math.hypot(ts[0].clientX - ts[1].clientX, ts[0].clientY - ts[1].clientY);
+addEventListener('touchstart', e => {
+  if (inUI(e)) return;
+  if (e.touches.length === 1) last = [e.touches[0].clientX, e.touches[0].clientY];
+  if (e.touches.length === 2) { pinchD0 = dist(e.touches); scl0 = scl; mid0 = mid(e.touches); last = null; }
+  e.preventDefault();
+}, { passive:false });
+addEventListener('touchmove', e => {
+  if (inUI(e)) return;
+  if (e.touches.length === 1 && last) {
+    const t = e.touches[0];
+    rotY += (t.clientX - last[0]) * 0.012;
+    rotX = Math.max(-1.2, Math.min(1.2, rotX + (t.clientY - last[1]) * 0.012));
+    last = [t.clientX, t.clientY];
+  } else if (e.touches.length === 2 && mid0) {
+    if (pinchD0) scl = Math.max(0.25, Math.min(4, scl0 * dist(e.touches) / pinchD0));
+    const m = mid(e.touches), k = worldPerPx();
+    offX += (m[0] - mid0[0]) * k; offY -= (m[1] - mid0[1]) * k;
+    offX = Math.max(-0.7, Math.min(0.7, offX)); offY = Math.max(-0.7, Math.min(0.7, offY));
+    mid0 = m;
+  }
+  e.preventDefault();
+}, { passive:false });
+addEventListener('touchend', e => {
+  last = null; mid0 = null;
+  if (e.touches.length === 1) last = [e.touches[0].clientX, e.touches[0].clientY];
+});
+// mouse fallback (desktop testing)
+let md = null;
+addEventListener('mousedown', e => md = inUI(e) ? null : [e.clientX, e.clientY]);
+addEventListener('mousemove', e => { if (md) { rotY += (e.clientX-md[0])*0.012; rotX = Math.max(-1.2, Math.min(1.2, rotX + (e.clientY-md[1])*0.012)); md = [e.clientX, e.clientY]; } });
+addEventListener('mouseup', () => md = null);
+addEventListener('wheel', e => { scl = Math.max(0.25, Math.min(4, scl * (e.deltaY < 0 ? 1.1 : 0.9))); });
+$('resetBtn').onclick = () => { rotY = 0.6; rotX = 0.22; scl = 1; offX = 0; offY = -0.12; window.__replay(); };
+
+renderer.setAnimationLoop(() => {
+  tickStages();
+  spinner.rotation.set(rotX, stageSpin + rotY, 0);
+  spinner.scale.setScalar(scl);
+  holder.position.set(offX, offY, -DEPTH);
+  renderer.render(scene, camera);
+});
+window.__state = () => ({ cur, ready, dbg: window.__dbg });
+
+// ---------- camera ----------
+const video = $('cam');
+let camOK = false, frames = 0;
+async function openStream(){
+  const tries = [
+    { video:{ facingMode:{ideal:'environment'}, width:{ideal:1280}, height:{ideal:720} }, audio:false },
+    { video:{ facingMode:'environment' }, audio:false },
+    { video:true, audio:false } ];
+  let lastErr;
+  for (const c of tries) {
+    try { return await navigator.mediaDevices.getUserMedia(c); }
+    catch (e) { lastErr = e; if (e.name === 'NotAllowedError') throw e; }
+  }
+  throw lastErr;
+}
+function releaseCam(){ if (video.srcObject) { video.srcObject.getTracks().forEach(t => t.stop()); video.srcObject = null; } camOK = false; }
+addEventListener('pagehide', releaseCam);
+function showStart(t){ const st = $('start'); st.style.display = 'flex'; $('startErr').textContent = t || ''; }
+async function startCam(){
+  try {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw Object.assign(new Error('no api'), { name:'NoAPI' });
+    releaseCam();
+    msg('جاري تشغيل الكاميرا…');
+    const stream = await openStream();
+    video.muted = true; video.playsInline = true;
+    video.srcObject = stream;
+    video.play().catch(() => {});
+    $('start').style.display = 'none';
+    frames = 0;
+    if (video.requestVideoFrameCallback) { const f = () => { frames++; video.requestVideoFrameCallback(f); }; video.requestVideoFrameCallback(f); }
+    for (let i = 0; i < 12; i++) {
+      await new Promise(r => setTimeout(r, 500));
+      if (video.paused) { try { await video.play(); } catch (e) {} }
+      if (video.videoWidth > 0 && (frames > 0 || video.currentTime > 0 || video.readyState >= 2)) { camOK = true; break; }
+    }
+    if (camOK) msg(''); else showStart('الكاميرا اتفتحت بس مفيش صورة. دوس ابدأ تاني');
+  } catch (err) {
+    showStart('الكاميرا مش شغالة (' + err.name + '). اسمح للكاميرا من إعدادات الموقع ثم دوس ابدأ');
+  }
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  if (video.srcObject) video.play().catch(() => {}); else if (!NOCAM) startCam();
+});
+$('startBtn').onclick = startCam;
+if (!NOCAM) startCam();
+
+// ---------- photo / video (camera + tree together) ----------
+const comp = document.createElement('canvas'), cctx = comp.getContext('2d');
+function drawComposite(){
+  const vw = video.videoWidth || 1280, vh = video.videoHeight || 720;
+  if (comp.width !== vw || comp.height !== vh) { comp.width = vw; comp.height = vh; }
+  const s = Math.max(vw / innerWidth, vh / innerHeight);
+  const sw = innerWidth * s, sh = innerHeight * s;
+  if (video.videoWidth) cctx.drawImage(video, 0, 0);
+  cctx.drawImage(canvas, (vw - sw)/2, (vh - sh)/2, sw, sh);
+}
+function saveBlob(blob, name){
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 20000);
+  msg('✓ اتحفظ على الموبايل (' + name + ')'); setTimeout(() => msg(''), 4000);
+}
+$('photoBtn').onclick = () => {
+  if (!camOK && !NOCAM) { msg('الكاميرا لسه ماشتغلتش'); return; }
+  try { drawComposite(); comp.toBlob(b => b ? saveBlob(b, 'tree-photo-' + Date.now() + '.png') : msg('فشل التصوير'), 'image/png'); }
+  catch (err) { msg('خطأ في الصورة: ' + err.message); }
+};
+let rec = null, recChunks = [], recTimer = null;
+$('vidBtn').onclick = () => {
+  if (!camOK && !rec && !NOCAM) { msg('الكاميرا لسه ماشتغلتش'); return; }
+  try {
+    const btn = $('vidBtn');
+    if (rec) { rec.stop(); return; }
+    recChunks = [];
+    drawComposite();
+    const stream = comp.captureStream(30);
+    recTimer = setInterval(drawComposite, 33);
+    const mime = ['video/mp4;codecs=avc1','video/mp4','video/webm;codecs=vp9','video/webm'].find(m => MediaRecorder.isTypeSupported(m)) || 'video/webm';
+    rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 6000000 });
+    rec.ondataavailable = e => e.data.size && recChunks.push(e.data);
+    rec.onstop = () => {
+      clearInterval(recTimer); rec = null; btn.classList.remove('rec');
+      saveBlob(new Blob(recChunks, { type: mime }), 'tree-video-' + Date.now() + '.' + (mime.includes('mp4') ? 'mp4' : 'webm'));
+    };
+    rec.start(); btn.classList.add('rec'); msg('بتسجل… دوس تاني للإيقاف');
+  } catch (err) { rec = null; clearInterval(recTimer); msg('خطأ في الفيديو: ' + err.message); }
+};
+</script>
+</body>
+</html>
