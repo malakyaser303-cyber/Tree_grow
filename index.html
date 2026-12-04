@@ -293,9 +293,65 @@ const rootStage = new THREE.Group();
   const H = 2.0, W = H*1.107018;
   for (let i=0;i<6;i++){ const p = new THREE.Mesh(new THREE.PlaneGeometry(W,H), mat); p.position.y = 0.3 - H/2; p.rotation.y = i*Math.PI/6; rootStage.add(p); }
 })();
-const parts = [ rootStage, trunk, leaves, fruitStage, full ];
+// ---- real-photo leaves: her leaf cutouts scattered on a dome ----
+function buildRealLeaves(){
+  const grp = new THREE.Group(), rnd = seeded(41);
+  const defs = [ ['lf1.png', 256, 227, Math.PI/4], ['lf2.png', 174, 305, Math.PI] ];
+  const mats = [], geos = [];
+  defs.forEach(([url, pw, ph, rz]) => {
+    const t = TL.load(url); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
+    const k = 1.0/Math.max(pw,ph), w = pw*k, h = ph*k;
+    const g = new THREE.PlaneGeometry(w, h, 8, 8); g.rotateZ(rz);
+    // base of leaf to origin: shift so lowest point along +Y axis sits at 0
+    g.computeBoundingBox(); g.translate(-(g.boundingBox.min.x+g.boundingBox.max.x)/2, -g.boundingBox.min.y, 0);
+    const p = g.attributes.position, hh = g.boundingBox.max.y - g.boundingBox.min.y;
+    for (let i=0;i<p.count;i++){ const x=p.getX(i), y=p.getY(i); p.setZ(i, (y/hh)*(y/hh)*0.22 - Math.abs(x)*0.12); }
+    g.computeVertexNormals();
+    geos.push(g); mats.push(new THREE.MeshStandardMaterial({ map: t, alphaTest: 0.5, side: THREE.DoubleSide, roughness: 0.5, emissive: 0xffffff, emissiveMap: t, emissiveIntensity: 0.28 }));
+  });
+  const stem = new THREE.Mesh(tube([V(0,-0.05,0), V(0.04,0.45,0.02), V(-0.02,0.95,0), V(0,1.35,0)], u => 0.05*(1-u*0.6), 10, 24), barkMat); grp.add(stem);
+  const N = 90, up = V(0,1,0);
+  for (let i=0;i<N;i++){
+    const t = i/(N-1), phi = i*2.39996, theta = 1.5 - t*1.2 + (rnd()-0.5)*0.2;
+    const d = V(Math.sin(theta)*Math.cos(phi), Math.cos(theta), Math.sin(theta)*Math.sin(phi)).normalize();
+    let x = new THREE.Vector3().crossVectors(d, up); if (x.length()<0.1) x = V(1,0,0); x.normalize();
+    let z = new THREE.Vector3().crossVectors(x, d).normalize(); if (z.dot(up) < 0) { z.negate(); x.negate(); }
+    const q = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, d, z));
+    const m = new THREE.Mesh(geos[i%2], mats[i%2]); const sc = 0.8 - t*0.3;
+    m.scale.setScalar(sc); m.quaternion.copy(q); m.position.set(0.02*Math.cos(phi), 0.2 + t*0.9, 0.02*Math.sin(phi)); grp.add(m);
+  }
+  return grp;
+}
+// ---- final tree: her illustration as layered cutout planes ----
+function buildIllTree(){
+  const grp = new THREE.Group(), t = TL.load('tree_top.png'); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
+  const H = 3.0*0.79, W = 3.0*964/1000, NP = 3;
+  const mat = new THREE.MeshBasicMaterial({ map: t, alphaTest: 0.5, side: THREE.DoubleSide });
+  for (let i=0;i<NP;i++){ const pl = new THREE.Mesh(new THREE.PlaneGeometry(W,H), mat); pl.rotation.y = i*Math.PI/NP; pl.position.y = 0.02 + H/2; grp.add(pl); }
+  // real 3D island: soil side from her picture, grass top
+  const RAD = 1.3, DEP = 0.5, rnd = seeded(5);
+  const st = TL.load('soil.jpg'); st.colorSpace = THREE.SRGBColorSpace; st.wrapS = THREE.MirroredRepeatWrapping; st.repeat.set(2.6,1);
+  const side = new THREE.Mesh(new THREE.CylinderGeometry(RAD, RAD*0.93, DEP, 80, 1, true), new THREE.MeshBasicMaterial({ map: st, side: THREE.DoubleSide }));
+  side.position.y = -DEP/2; grp.add(side);
+  const bot = new THREE.Mesh(new THREE.CircleGeometry(RAD*0.93, 80), new THREE.MeshBasicMaterial({ color:0x8a4a22 })); bot.rotation.x = Math.PI/2; bot.position.y = -DEP; grp.add(bot);
+  const gtex = noiseTex('#4cbc2e', ['#38a020','#6fd646','#2e8a1a'], 256, [5,5]);
+  const top = new THREE.Mesh(new THREE.CylinderGeometry(RAD*1.03, RAD, 0.08, 80), [new THREE.MeshBasicMaterial({ color:0x3fa52a }), new THREE.MeshBasicMaterial({ map: gtex }), new THREE.MeshBasicMaterial({ color:0x6a3a1c })]);
+  top.position.y = 0; grp.add(top);
+  const blade = new THREE.ConeGeometry(0.03, 0.22, 4); blade.translate(0,0.11,0);
+  const inst = new THREE.InstancedMesh(blade, new THREE.MeshBasicMaterial({ color:0x58cc3c }), 1000), m = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler();
+  for (let i=0;i<1000;i++){ const a = rnd()*6.283, r = Math.sqrt(rnd())*RAD*1.0; if (r<0.35){ i--; continue; }
+    e.set((rnd()-0.5)*0.5, rnd()*6, (rnd()-0.5)*0.5); q.setFromEuler(e); m.compose(V(Math.cos(a)*r, 0.04, Math.sin(a)*r), q, V(1,0.6+rnd()*1.1,1)); inst.setMatrixAt(i,m); }
+  inst.frustumCulled = false; grp.add(inst);
+  const rk = new THREE.MeshStandardMaterial({ color:0xb0b0aa, roughness:0.7 });
+  [[0.95,0.55,0.17],[-1.0,-0.35,0.15],[0.55,-1.0,0.11],[-0.45,1.05,0.13]].forEach(([x,z,sc]) => { const r = new THREE.Mesh(new THREE.SphereGeometry(sc,16,12), rk); r.scale.y = 0.62; r.position.set(x,0.08,z); grp.add(r); });
+  return grp;
+}
+const realLeaves = buildRealLeaves(), illTree = buildIllTree();
+const parts = [ rootStage, trunk, realLeaves, fruitStage, illTree ];
 // per-stage framing: center and largest size
-const FRAME = [ {c:V(0,-0.7,0), s:2.0}, {c:V(0,1.0,0), s:2.5}, {c:V(0,2.2,0), s:3.5}, {c:V(0,0.25,0), s:2.9}, {c:V(0,1.15,0), s:4.5} ];
+
+// per-stage framing: center and largest size
+const FRAME = [ {c:V(0,-0.7,0), s:2.0}, {c:V(0,1.0,0), s:2.5}, {c:V(0,0.75,0), s:2.9}, {c:V(0,0.25,0), s:2.9}, {c:V(0,0.95,0), s:3.4} ];
 parts.forEach(p => { p.visible = false; content.add(p); });
 let ready = true;
 
@@ -314,7 +370,7 @@ function tickStages(){
   const FS = Q.get('stage'); let local = el - cur*DUR; if (FS!==null){ if(cur!==+FS){cur=+FS; parts.forEach(p=>p.visible=false); parts[cur].visible=true; fitInfo={s:FIT/FRAME[cur].s,c:FRAME[cur].c}; $('cap').textContent=NAMES[cur];} local = GROW + (parseFloat(Q.get('spin'))||0)/360*DUR; }
   const g = ease(Math.min(1, local/GROW)), k = fitInfo.s * Math.max(0.001, g);
   content.scale.setScalar(k); content.position.copy(fitInfo.c).multiplyScalar(-k);
-  stageSpin = cur < parts.length-1 ? (local/DUR)*Math.PI*2 : (local/DUR)*Math.PI*2*0.6;
+  stageSpin = 0;
 }
 window.__replay = () => { t0 = performance.now()/1000; cur = -1; };
 
@@ -322,7 +378,7 @@ function resize(){ renderer.setSize(innerWidth, innerHeight); camera.aspect = in
 addEventListener('resize', resize); resize();
 
 // ---------- touch: 1 finger rotate, 2 fingers pinch=scale + drag=move ----------
-let rotY = 0.6, rotX = 0.22, scl = 1, offX = 0, offY = -0.12;
+let rotY = parseFloat(new URLSearchParams(location.search).get('ry')||0.6), rotX = 0.22, scl = 1, offX = 0, offY = -0.12;
 const worldPerPx = () => 2 * DEPTH * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) / innerHeight;
 let last = null, pinchD0 = 0, scl0 = 1, mid0 = null;
 const inUI = e => e.target.closest && e.target.closest('#ui, #start');
@@ -338,7 +394,7 @@ addEventListener('touchmove', e => {
   if (inUI(e)) return;
   if (e.touches.length === 1 && last) {
     const t = e.touches[0];
-    rotY += (t.clientX - last[0]) * 0.012;
+    rotY += (t.clientX - last[0]) * 0.014;
     rotX = Math.max(-1.2, Math.min(1.2, rotX + (t.clientY - last[1]) * 0.012));
     last = [t.clientX, t.clientY];
   } else if (e.touches.length === 2 && mid0) {
@@ -362,9 +418,11 @@ addEventListener('mouseup', () => md = null);
 addEventListener('wheel', e => { scl = Math.max(0.25, Math.min(4, scl * (e.deltaY < 0 ? 1.1 : 0.9))); });
 $('resetBtn').onclick = () => { rotY = 0.6; rotX = 0.22; scl = 1; offX = 0; offY = -0.12; window.__replay(); };
 
+let dY = 0.6, dX = 0.22;
 renderer.setAnimationLoop(() => {
   tickStages();
-  spinner.rotation.set(rotX, stageSpin + rotY, 0);
+  dY += (rotY - dY) * 0.3; dX += (rotX - dX) * 0.3;
+  spinner.rotation.set(dX, stageSpin + dY, 0);
   spinner.scale.setScalar(scl);
   holder.position.set(offX, offY, -DEPTH);
   renderer.render(scene, camera);
